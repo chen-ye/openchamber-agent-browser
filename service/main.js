@@ -57,6 +57,9 @@ var require_constants = __commonJS(function(exports, module) {
 // node_modules/ws/lib/buffer-util.js
 var require_buffer_util = __commonJS(function(exports, module) {
   var { websocketMask, websocketUnmask } = __require("http");
+  var {
+    types: { isAnyArrayBuffer }
+  } = __require("util");
   var { EMPTY_BUFFER } = require_constants();
   var FastBuffer = Buffer[Symbol.species];
   function concat(list, totalLength) {
@@ -97,7 +100,7 @@ var require_buffer_util = __commonJS(function(exports, module) {
     if (Buffer.isBuffer(data))
       return data;
     let buf;
-    if (data instanceof ArrayBuffer) {
+    if (isAnyArrayBuffer(data)) {
       buf = new FastBuffer(data);
     } else if (ArrayBuffer.isView(data)) {
       buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength);
@@ -191,6 +194,7 @@ var require_permessage_deflate = __commonJS(function(exports, module) {
   var kCallback = Symbol("callback");
   var kBuffers = Symbol("buffers");
   var kError = Symbol("error");
+  var windowBitsRegex = /^(?:[89]|1[0-5])$/;
   var zlibLimiter;
 
   class PerMessageDeflate {
@@ -298,20 +302,18 @@ var require_permessage_deflate = __commonJS(function(exports, module) {
           value = value[0];
           if (key === "client_max_window_bits") {
             if (value !== true) {
-              const num = +value;
-              if (!Number.isInteger(num) || num < 8 || num > 15) {
+              if (!windowBitsRegex.test(value)) {
                 throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
               }
-              value = num;
+              value = +value;
             } else if (!this._isServer) {
               throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
             }
           } else if (key === "server_max_window_bits") {
-            const num = +value;
-            if (!Number.isInteger(num) || num < 8 || num > 15) {
+            if (!windowBitsRegex.test(value)) {
               throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
             }
-            value = num;
+            value = +value;
           } else if (key === "client_no_context_takeover" || key === "server_no_context_takeover") {
             if (value !== true) {
               throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
@@ -746,7 +748,13 @@ var require_receiver = __commonJS(function(exports, module) {
         this._loop = false;
         return;
       }
-      const buf = this.consume(2);
+      let buf = this._buffers[0];
+      if (buf.length > 2) {
+        this._bufferedBytes -= 2;
+        this._buffers[0] = new FastBuffer(buf.buffer, buf.byteOffset + 2, buf.length - 2);
+      } else {
+        buf = this.consume(2);
+      }
       if ((buf[0] & 48) !== 0) {
         const error = this.createError(RangeError, "RSV2 and RSV3 must be clear", true, 1002, "WS_ERR_UNEXPECTED_RSV_2_3");
         cb(error);
@@ -2226,7 +2234,14 @@ var require_websocket = __commonJS(function(exports, module) {
       if (opts.auth && !options.headers.authorization) {
         options.headers.authorization = "Basic " + Buffer.from(opts.auth).toString("base64");
       }
-      req = websocket._req = request3(opts);
+      try {
+        req = websocket._req = request3(opts);
+      } catch (err) {
+        if (websocket._redirects === 0)
+          throw err;
+        emitErrorAndClose(websocket, err);
+        return;
+      }
       if (websocket._redirects) {
         websocket.emit("redirect", websocket.url, req);
       }
@@ -2796,7 +2811,7 @@ var require_websocket_server = __commonJS(function(exports, module) {
       socket.on("error", socketOnError);
       const key = req.headers["sec-websocket-key"];
       const upgrade = req.headers.upgrade;
-      const version = +req.headers["sec-websocket-version"];
+      const version = req.headers["sec-websocket-version"];
       if (req.method !== "GET") {
         const message = "Invalid HTTP method";
         abortHandshakeOrEmitwsClientError(this, req, socket, 405, message);
@@ -2812,7 +2827,7 @@ var require_websocket_server = __commonJS(function(exports, module) {
         abortHandshakeOrEmitwsClientError(this, req, socket, 400, message);
         return;
       }
-      if (version !== 13 && version !== 8) {
+      if (version !== "13" && version !== "8") {
         const message = "Missing or invalid Sec-WebSocket-Version header";
         abortHandshakeOrEmitwsClientError(this, req, socket, 400, message, {
           "Sec-WebSocket-Version": "13, 8"
@@ -2856,7 +2871,7 @@ var require_websocket_server = __commonJS(function(exports, module) {
       }
       if (this.options.verifyClient) {
         const info = {
-          origin: req.headers[`${version === 8 ? "sec-websocket-origin" : "origin"}`],
+          origin: req.headers[`${version === "8" ? "sec-websocket-origin" : "origin"}`],
           secure: !!(req.socket.authorized || req.socket.encrypted),
           req
         };
@@ -3036,6 +3051,7 @@ function installGuestScrollbarActivity(doc) {
 }
 var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
 // node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
 var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
 var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
 // node_modules/@openchamber/sdk/dist/session-events.js
@@ -3105,7 +3121,12 @@ var createServiceHost = ({ env }) => {
     setInstructions: (directory, text) => call("instructions.set", { directory, text }),
     emit: (topic, data) => call("panels.emit", { topic, data }),
     readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
-    needsConfiguration: (message) => call("status.set", { needsConfiguration: message })
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark }),
+    providerAccounts: {
+      list: () => call("providerAccounts.list", {}).then(({ providers }) => providers),
+      activate: (input) => call("providerAccounts.activate", input)
+    }
   };
 };
 // node_modules/@openchamber/sdk/dist/file-editor.js
@@ -3158,7 +3179,9 @@ var HOST_PUSH_TYPES = new Set([
   "file-open",
   "file-snapshot",
   "file-saved",
-  "generate-late"
+  "generate-late",
+  "microphone-audio",
+  "microphone-ended"
 ]);
 // node_modules/@openchamber/sdk/dist/service-providers.js
 var BROWSER_PROVIDER_PATH = "/browser-control";

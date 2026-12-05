@@ -626,6 +626,33 @@ body {
   .ab-soft-kb {
     display: inline-flex;
   }
+  .ab-tab-close {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    inline-size: 36px;
+    block-size: 36px;
+    margin-inline-end: 0.1rem;
+  }
+  .ab-pill {
+    min-inline-size: 36px;
+    min-block-size: 32px;
+    block-size: 32px;
+    justify-content: center;
+    padding: 0 0.48rem;
+    font-size: 0.75rem;
+  }
+  .ab-row-attach {
+    block-size: 36px;
+    min-block-size: 36px;
+    min-inline-size: 36px;
+    padding: 0 0.6rem;
+    font-size: 0.75rem;
+  }
+  .ab-url-input,
+  .ab-inline-input,
+  .ab-hidden-kb {
+    font-size: max(16px, 1rem);
+  }
 }
 .ab-hidden-kb {
   position: fixed;
@@ -670,12 +697,15 @@ body {
     flex: 1 0 100%;
     order: -1;
   }
+  .ab-row-nav {
+    gap: 0.22rem;
+  }
   .ab-row-nav .ab-sep {
     display: none;
   }
   .ab-row-nav .ab-select {
-    flex: 1 1 6rem;
-    min-inline-size: 5.5rem;
+    flex: 1 1 4.5rem;
+    min-inline-size: 4.5rem;
     max-inline-size: 9.5rem;
   }
   .ab-drawer-list {
@@ -736,6 +766,7 @@ let state: DockStateSnapshot = {
 };
 
 let themeMode: "dark" | "light" = "dark";
+let isPhone = false;
 let drawerTab: "none" | "activity" | "console" = "none";
 let consoleDrawerOnlyErrors = false;
 let showNewSessionForm = false;
@@ -983,6 +1014,14 @@ function buildDomOnce(): void {
     "Open full agent-browser dashboard on port 4848",
   );
   dashBtn.addEventListener("click", () => {
+    if (isPhone) {
+      void host.toast({
+        kind: "info",
+        message:
+          "The :4848 dashboard binds to host localhost and is unavailable on phone.",
+      });
+      return;
+    }
     void callApi<{ running: boolean; url: string; error?: string }>(
       "POST",
       "/api/dashboard/start",
@@ -1690,6 +1729,7 @@ function render(): void {
     tabsContainer.appendChild(addTabBtn);
   }
 
+  dashBtn.hidden = isPhone;
   dashBtn.replaceChildren();
   if (state.dashboardRunning) {
     const dot = document.createElement("span");
@@ -1749,6 +1789,7 @@ function render(): void {
   );
 
   const canDevTools = Boolean(active?.canInspectDevTools);
+  devtoolsBtn.hidden = isPhone && state.mode !== "devtools";
   devtoolsBtn.disabled = !canDevTools;
   devtoolsBtn.title = canDevTools
     ? "Inspect live tab with bundled Chrome DevTools"
@@ -1772,19 +1813,39 @@ function render(): void {
     const lead = document.createElement("span");
     lead.className = "ab-hint-lead";
     const msg = document.createElement("span");
-    msg.textContent =
-      "Pick mode — hover any element to preview its @eN ref, then click to attach it to chat.";
-    const kbd = document.createElement("kbd");
-    kbd.className = "ab-kbd";
-    kbd.textContent = "Esc";
-    lead.append(createIcon("crosshair", 14), msg, kbd);
+    msg.textContent = isPhone
+      ? "Pick mode — tap any element to attach its @eN ref to chat."
+      : "Pick mode — hover any element to preview its @eN ref, then click to attach it to chat.";
+    lead.append(createIcon("crosshair", 14), msg);
+    if (!isPhone) {
+      const kbd = document.createElement("kbd");
+      kbd.className = "ab-kbd";
+      kbd.textContent = "Esc";
+      lead.appendChild(kbd);
+    }
 
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "ab-btn";
-    cancelBtn.textContent = "Cancel (Esc)";
+    cancelBtn.textContent = isPhone ? "Cancel" : "Cancel (Esc)";
     cancelBtn.addEventListener("click", () => void switchMode("viewport"));
     hintBarEl.append(lead, cancelBtn);
+  } else if (isPhone && state.mode === "devtools") {
+    hintBarEl.hidden = false;
+    hintBarEl.replaceChildren();
+    const lead = document.createElement("span");
+    lead.className = "ab-hint-lead";
+    const msg = document.createElement("span");
+    msg.textContent =
+      "Chrome DevTools is sized for desktop — switch back to page view for phone.";
+    lead.append(createIcon("code", 14), msg);
+
+    const exitBtn = document.createElement("button");
+    exitBtn.type = "button";
+    exitBtn.className = "ab-btn";
+    exitBtn.textContent = "Back to Page";
+    exitBtn.addEventListener("click", () => void switchMode("viewport"));
+    hintBarEl.append(lead, exitBtn);
   } else {
     hintBarEl.hidden = true;
   }
@@ -1980,6 +2041,7 @@ function render(): void {
 host.onReady((ctx) => {
   applyHostReady(ctx, document.documentElement);
   themeMode = ctx.theme.mode;
+  isPhone = ctx.device?.formFactor === "phone";
 
   if (!mounted) {
     mounted = true;

@@ -171,10 +171,17 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
         const u = new URL(req.url ?? "/", "http://127.0.0.1");
 
         const themeMode = u.searchParams.get("theme") === "light" ? "light" : "dark";
+        const deviceMode = u.searchParams.get("device") === "phone" ? "phone" : undefined;
         if (u.pathname === "/__host/dock") {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end(
-            buildHostHarnessHtml("/panel/index.html", "panel", true, themeMode),
+            buildHostHarnessHtml(
+              "/panel/index.html",
+              "panel",
+              true,
+              themeMode,
+              deviceMode,
+            ),
           );
           return;
         }
@@ -796,6 +803,130 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
     });
     expect(errors).toEqual([]);
   });
+
+  test("adapts Top Dock for phone + coarse pointer (touch sizes, 16px inputs, hides :4848 and DevTools)", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      hasTouch: true,
+      viewport: { width: 360, height: 740 },
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+
+    try {
+      await page.goto(`${harnessUrl}/__host/dock?device=phone`);
+      const guestFrame = page.frameLocator("#guest-frame");
+
+      await expect(guestFrame.getByLabel("Page URL")).toHaveValue(
+        new RegExp("^http://127\\.0\\.0\\.1:"),
+      );
+
+      // Loopback :4848 and cramped desktop DevTools stay hidden on phone.
+      await expect(
+        guestFrame.locator('button[aria-label*="4848"]'),
+      ).toBeHidden();
+      await expect(
+        guestFrame.getByRole("button", {
+          name: "Toggle Chrome DevTools inspector",
+        }),
+      ).toBeHidden();
+
+      // Coarse touch keyboard button is visible on coarse pointer.
+      await expect(
+        guestFrame.getByRole("button", { name: "Open touch keyboard" }),
+      ).toBeVisible();
+
+      // URL input must be >= 16px to avoid iOS Safari auto-zoom, and pills must have >= 32px height inside omnibox.
+      const omniboxMetrics = await guestFrame
+        .locator(".ab-omnibox")
+        .evaluate((omnibox) => {
+          const input = omnibox.querySelector<HTMLElement>(".ab-url-input")!;
+          const pills = [...omnibox.querySelectorAll<HTMLElement>(".ab-pill")];
+          const omniRect = omnibox.getBoundingClientRect();
+          return {
+            fontSize: parseFloat(getComputedStyle(input).fontSize),
+            pills: pills.map((p) => {
+              const r = p.getBoundingClientRect();
+              return {
+                width: r.width,
+                height: r.height,
+                fitsInside:
+                  r.top >= omniRect.top - 1 && r.bottom <= omniRect.bottom + 1,
+              };
+            }),
+          };
+        });
+      expect(omniboxMetrics.fontSize).toBeGreaterThanOrEqual(16);
+      for (const p of omniboxMetrics.pills) {
+        expect(p.height).toBeGreaterThanOrEqual(32);
+        expect(p.width).toBeGreaterThanOrEqual(32);
+        expect(p.fitsInside).toBe(true);
+      }
+
+      // Open New Session form and verify inline inputs are >= 16px too.
+      await guestFrame
+        .getByRole("button", { name: "Start new browser session" })
+        .click();
+      await expect(guestFrame.locator(".ab-new-bar")).toBeVisible();
+      const inlineFontSizes = await guestFrame
+        .locator(".ab-inline-input")
+        .evaluateAll((els) =>
+          els.map((el) => parseFloat(getComputedStyle(el).fontSize)),
+        );
+      for (const sz of inlineFontSizes) {
+        expect(sz).toBeGreaterThanOrEqual(16);
+      }
+      await guestFrame.getByRole("button", { name: "Cancel" }).click();
+      await expect(guestFrame.locator(".ab-new-bar")).toBeHidden();
+
+      // Open a second tab so .ab-tab-close is rendered, verify >= 32px touch size, then close it.
+      await guestFrame.getByRole("button", { name: "New tab" }).click();
+      await expect(guestFrame.locator(".ab-tab-close").first()).toBeVisible({
+        timeout: 15000,
+      });
+      const closeBox = await guestFrame
+        .locator(".ab-tab-close")
+        .first()
+        .boundingBox();
+      expect(closeBox?.width ?? 0).toBeGreaterThanOrEqual(32);
+      expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(32);
+      await guestFrame.locator(".ab-tab-close").last().click();
+      await expect(guestFrame.locator(".ab-tab-close")).toHaveCount(0, {
+        timeout: 15000,
+      });
+
+      // Open Activity drawer and verify .ab-row-attach buttons are >= 32px tall.
+      await guestFrame.getByLabel("Toggle live command activity feed").click();
+      await expect(guestFrame.locator(".ab-drawer")).toBeVisible();
+      const attachHeights = await guestFrame
+        .locator(".ab-row-attach")
+        .evaluateAll((els) =>
+          els.map((el) => el.getBoundingClientRect().height),
+        );
+      expect(attachHeights.length).toBeGreaterThan(0);
+      for (const h of attachHeights) {
+        expect(h).toBeGreaterThanOrEqual(32);
+      }
+
+      const dockOverflow = await guestFrame
+        .locator("#root")
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 2);
+      expect(dockOverflow).toBe(false);
+
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, "ab-dock-phone-coarse.png"),
+        fullPage: false,
+      });
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 function buildWorkStatusHarnessHtml(): string {
@@ -1151,7 +1282,17 @@ function buildHostHarnessHtml(
   surface: "panel" | "page",
   showSurfaceCanvas: boolean,
   themeMode: "dark" | "light" = "dark",
+  deviceMode?: "phone",
 ): string {
+  const devicePayload =
+    deviceMode === "phone"
+      ? {
+          formFactor: "phone",
+          pointer: "coarse",
+          insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          keyboard: 0,
+        }
+      : undefined;
   const themeTokens =
     themeMode === "light" ? LIGHT_THEME_TOKENS : DARK_THEME_TOKENS;
   const pageBg = themeMode === "light" ? "#f8fafc" : "#0f1117";
@@ -1245,6 +1386,7 @@ function buildHostHarnessHtml(
               connection: { connected: true, account: null },
               settings: {},
               item: null,
+              ${devicePayload ? `device: ${JSON.stringify(devicePayload)},` : ""}
             }
           }, '*');
           return;
