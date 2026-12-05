@@ -960,10 +960,10 @@ function buildDomOnce(): void {
 
   sessionCluster.append(
     sessionSelectEl,
+    newSessionBtn,
     pinSessionBtn,
     copySessionBtn,
     copyLiveEl,
-    newSessionBtn,
   );
 
   const row1Sep = document.createElement("span");

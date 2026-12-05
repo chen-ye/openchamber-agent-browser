@@ -375,11 +375,18 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       })
       .toBe(true);
 
-    // Verify :4848 stays on the same top line as the session selector on 360px (no orphan row)
+    // Verify :4848 stays on the same top line as the session selector on 360px (no orphan row),
+    // and + Session is immediately adjacent to the session selector.
     const row1Alignment = await guestFrame.locator(".ab-row-top").evaluate((row) => {
       const sel = row.querySelector<HTMLElement>(".ab-select")!.getBoundingClientRect();
+      const newBtn = row.querySelector<HTMLElement>('button[aria-label="Start new browser session"]')!.getBoundingClientRect();
+      const pin = row.querySelector<HTMLElement>('button[aria-label*="Pin current session"]')!.getBoundingClientRect();
       const dash = row.querySelector<HTMLElement>('button[aria-label*="4848"]')!.getBoundingClientRect();
-      return Math.abs(sel.top - dash.top) < 6;
+      return (
+        Math.abs(sel.top - dash.top) < 6 &&
+        newBtn.left >= sel.right - 1 &&
+        newBtn.right <= pin.left + 1
+      );
     });
     expect(row1Alignment).toBe(true);
 
