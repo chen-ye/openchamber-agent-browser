@@ -50,6 +50,36 @@ const DARK_THEME_TOKENS = {
   radius: "8px",
 };
 
+const LIGHT_THEME_TOKENS = {
+  background: "#f8fafc",
+  elevated: "#ffffff",
+  elevatedForeground: "#0f172a",
+  foreground: "#0f172a",
+  muted: "#64748b",
+  mutedSurface: "#f1f5f9",
+  subtle: "#94a3b8",
+  border: "rgba(15, 23, 42, 0.14)",
+  hover: "rgba(15, 23, 42, 0.06)",
+  active: "rgba(15, 23, 42, 0.12)",
+  selection: "rgba(37, 99, 235, 0.14)",
+  selectionForeground: "#1e3a8a",
+  focus: "#2563eb",
+  primary: "#2563eb",
+  primaryForeground: "#ffffff",
+  primaryText: "#1d4ed8",
+  success: "#16a34a",
+  successText: "#15803d",
+  warning: "#d97706",
+  warningText: "#b45309",
+  error: "#dc2626",
+  errorText: "#b91c1c",
+  info: "#0284c7",
+  infoText: "#0369a1",
+  font: "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif",
+  mono: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace",
+  radius: "8px",
+};
+
 test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real daemon)", () => {
   let fixtureServer: http.Server;
   let fixtureUrl = "";
@@ -140,15 +170,23 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       void (async () => {
         const u = new URL(req.url ?? "/", "http://127.0.0.1");
 
+        const themeMode = u.searchParams.get("theme") === "light" ? "light" : "dark";
         if (u.pathname === "/__host/dock") {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(buildHostHarnessHtml("/panel/index.html", "panel", true));
+          res.end(
+            buildHostHarnessHtml("/panel/index.html", "panel", true, themeMode),
+          );
           return;
         }
         if (u.pathname === "/__host/observatory") {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end(
-            buildHostHarnessHtml("/panel/observatory.html", "page", false),
+            buildHostHarnessHtml(
+              "/panel/observatory.html",
+              "page",
+              false,
+              themeMode,
+            ),
           );
           return;
         }
@@ -337,8 +375,29 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       })
       .toBe(true);
 
+    // Verify :4848 stays on the same top line as the session selector on 360px (no orphan row)
+    const row1Alignment = await guestFrame.locator(".ab-row-top").evaluate((row) => {
+      const sel = row.querySelector<HTMLElement>(".ab-select")!.getBoundingClientRect();
+      const dash = row.querySelector<HTMLElement>('button[aria-label*="4848"]')!.getBoundingClientRect();
+      return Math.abs(sel.top - dash.top) < 6;
+    });
+    expect(row1Alignment).toBe(true);
+
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "ab-dock-mobile.png"),
+      fullPage: false,
+    });
+
+    // Verify Light theme Top Dock at desktop 960px
+    await page.setViewportSize({ width: 960, height: 720 });
+    await page.goto(`${harnessUrl}/__host/dock?theme=light`);
+    await expect(guestFrame.getByLabel("Page URL")).toHaveValue(
+      new RegExp("^http://127\\.0\\.0\\.1:"),
+    );
+    await guestFrame.getByLabel("Toggle console and page errors drawer").click();
+    await expect(guestFrame.locator(".ab-drawer")).toBeVisible();
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "ab-dock-light.png"),
       fullPage: false,
     });
     expect(errors).toEqual([]);
@@ -377,10 +436,15 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       .first();
     await expect(ordersRow).toBeVisible();
     await expect(ordersRow).toContainText("[REDACTED]");
-    await ordersRow.click();
+    await ordersRow.focus();
+    await page.keyboard.press("Enter");
     await expect(
       guestFrame.getByRole("button", { name: "Attach Request to Chat" }),
     ).toBeVisible();
+    // Response Body should be pretty-printed JSON, not double-escaped inside a string
+    await expect(guestFrame.locator(".obs-split .obs-pre").first()).toContainText(
+      '"id": "ORD-42"',
+    );
 
     const headerBox = await guestFrame.locator(".obs-header").boundingBox();
     expect(headerBox && headerBox.y >= 0).toBe(true);
@@ -390,11 +454,30 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       fullPage: false,
     });
 
-    // Switch to Console & REPL and evaluate live JS on 360px mobile viewport.
+    // Close inspector via Esc
+    await guestFrame.getByRole("button", { name: "Close request inspector" }).click();
+    await expect(
+      guestFrame.getByRole("button", { name: "Attach Request to Chat" }),
+    ).toBeHidden();
+
+    // Verify Light theme Observatory on Activity + Storage
+    await page.goto(`${harnessUrl}/__host/observatory?theme=light`);
+    await expect(guestFrame.locator(".obs-card").first()).toBeVisible();
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "ab-observatory-light.png"),
+      fullPage: false,
+    });
+
+    // Switch to Console & REPL and evaluate live JS on 360px mobile viewport (dark theme).
+    await page.goto(`${harnessUrl}/__host/observatory`);
     await page.setViewportSize({ width: 360, height: 780 });
     await guestFrame.getByRole("tab", { name: /^Console/ }).click();
     await expect(guestFrame.locator("section.obs-pane").nth(1)).toBeVisible();
     await expect(guestFrame.locator("section.obs-pane").nth(2)).toBeHidden();
+    // Console cards must not leak raw CDP RemoteObject JSON wrappers
+    await expect(guestFrame.locator("section.obs-pane").nth(1)).not.toContainText(
+      '{"type":"string"',
+    );
     await guestFrame.getByRole("button", { name: "Evaluate JS" }).click();
     await expect(guestFrame.locator(".obs-repl-box .obs-pre")).toContainText(
       "Example App",
@@ -1060,7 +1143,17 @@ function buildHostHarnessHtml(
   entryPath: string,
   surface: "panel" | "page",
   showSurfaceCanvas: boolean,
+  themeMode: "dark" | "light" = "dark",
 ): string {
+  const themeTokens =
+    themeMode === "light" ? LIGHT_THEME_TOKENS : DARK_THEME_TOKENS;
+  const pageBg = themeMode === "light" ? "#f8fafc" : "#0f1117";
+  const pageFg = themeMode === "light" ? "#0f172a" : "#e2e8f0";
+  const barBg = themeMode === "light" ? "#f1f5f9" : "#141925";
+  const barBorder =
+    themeMode === "light"
+      ? "rgba(15, 23, 42, 0.14)"
+      : "rgba(148, 163, 184, 0.18)";
   return `<!doctype html>
 <html>
   <head>
@@ -1070,8 +1163,8 @@ function buildHostHarnessHtml(
         margin: 0;
         padding: 0;
         height: 100%;
-        background: #0f1117;
-        color: #e2e8f0;
+        background: ${pageBg};
+        color: ${pageFg};
         font-family: system-ui, sans-serif;
         display: flex;
         flex-direction: column;
@@ -1095,9 +1188,9 @@ function buildHostHarnessHtml(
         justify-content: space-between;
         padding: 6px 12px;
         font-size: 12px;
-        background: #141925;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-        color: #94a3b8;
+        background: ${barBg};
+        border-bottom: 1px solid ${barBorder};
+        color: #64748b;
       }
       #surface-img {
         width: 100%;
@@ -1123,7 +1216,8 @@ function buildHostHarnessHtml(
       const iframe = document.getElementById('guest-frame');
       const CHANNEL = ${JSON.stringify(OPENCHAMBER_SDK_CHANNEL)};
       const VERSION = ${JSON.stringify(OPENCHAMBER_SDK_API_VERSION)};
-      const THEME = ${JSON.stringify(DARK_THEME_TOKENS)};
+      const THEME_MODE = ${JSON.stringify(themeMode)};
+      const THEME = ${JSON.stringify(themeTokens)};
 
       window.addEventListener('message', async (ev) => {
         if (ev.source !== iframe.contentWindow) return;
@@ -1136,7 +1230,7 @@ function buildHostHarnessHtml(
             v: VERSION,
             type: 'ready',
             payload: {
-              theme: { mode: 'dark', tokens: THEME },
+              theme: { mode: THEME_MODE, tokens: THEME },
               locale: 'en-US',
               directory: '/tmp',
               session: { id: 'ses_demo', title: 'Browser QA', busy: false },

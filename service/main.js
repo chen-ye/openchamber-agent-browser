@@ -5268,7 +5268,7 @@ function buildHoverPickScript(cssX, cssY, refsMap) {
       host.id = hostId;
       host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
       const shadow = host.attachShadow({ mode: 'open' });
-      shadow.innerHTML = '<div id="box" style="position:fixed;border:2px solid #3b82f6;background:rgba(59,130,246,0.12);border-radius:4px;box-sizing:border-box;display:none;"></div><div id="tag" style="position:fixed;background:#0f172a;color:#f8fafc;font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 7px;border-radius:4px;box-shadow:0 4px 12px rgba(0,0,0,0.35);white-space:nowrap;display:none;"></div>';
+      shadow.innerHTML = '<div id="box" style="position:fixed;border:1.5px solid #3b82f6;background:rgba(59,130,246,0.10);border-radius:4px;box-sizing:border-box;display:none;transition:left 40ms ease-out,top 40ms ease-out,width 40ms ease-out,height 40ms ease-out;"></div><div id="tag" style="position:fixed;background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(148,163,184,0.28);font:500 11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;padding:3px 8px;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,0.36);white-space:nowrap;max-width:calc(100vw - 12px);overflow:hidden;text-overflow:ellipsis;display:none;"></div>';
       document.documentElement.appendChild(host);
     }
     host.style.display = 'none';
@@ -5288,7 +5288,7 @@ function buildHoverPickScript(cssX, cssY, refsMap) {
 
     const tagName = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || (tagName === 'button' ? 'button' : tagName === 'a' ? 'link' : tagName === 'input' ? 'textbox' : '');
-    const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '').trim().slice(0, 48);
+    const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
     let matchedRef = '';
     for (const [refKey, meta] of Object.entries(refs)) {
       const mName = (meta?.name || '').trim();
@@ -5301,8 +5301,10 @@ function buildHoverPickScript(cssX, cssY, refsMap) {
     const prefix = matchedRef ? matchedRef + ' · ' : '';
     badge.style.display = 'block';
     badge.textContent = prefix + '<' + tagName + '>' + (label ? ' "' + label.slice(0, 28) + '"' : '') + ' · ' + Math.round(rect.width) + '×' + Math.round(rect.height);
-    badge.style.left = Math.max(4, Math.min(window.innerWidth - 220, rect.left)) + 'px';
-    badge.style.top = (rect.top > 28 ? rect.top - 26 : rect.bottom + 6) + 'px';
+    const badgeW = badge.offsetWidth || 220;
+    const badgeH = badge.offsetHeight || 24;
+    badge.style.left = Math.max(6, Math.min(window.innerWidth - badgeW - 6, rect.left)) + 'px';
+    badge.style.top = (rect.top > badgeH + 8 ? rect.top - badgeH - 6 : Math.min(window.innerHeight - badgeH - 6, rect.bottom + 6)) + 'px';
     return true;
   })()`;
 }
