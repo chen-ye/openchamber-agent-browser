@@ -40,9 +40,14 @@ ${SHARED_SURFACE_CSS}
 [hidden] {
   display: none !important;
 }
+:root:root {
+  scrollbar-gutter: auto;
+  overflow: hidden;
+}
 body {
   margin: 0;
   padding: 0;
+  overflow: hidden;
   background: var(--oc-bg, transparent);
   color: var(--oc-fg, inherit);
   font-family: var(--oc-font, system-ui, sans-serif);
@@ -50,13 +55,17 @@ body {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+:root:root[data-host-clamped="true"],
+:root:root[data-host-clamped="true"] body {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
 #root {
   container: dock / inline-size;
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   padding: 0.35rem 0.5rem;
-  border-block-end: 1px solid var(--oc-border, rgba(128, 128, 128, 0.22));
   background: var(--oc-bg, transparent);
 }
 :where(button, select, input) {
@@ -105,7 +114,7 @@ body {
   border: 1px solid var(--oc-sdk-edge, var(--oc-border, rgba(128, 128, 128, 0.25)));
   background-color: var(--oc-sdk-raised-bg, var(--oc-elevated, transparent));
   box-shadow: var(--oc-sdk-raised-lift, none);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='%2394a3b8'%3E%3Cpath d='M11.9999 13.1714L16.9497 8.22168L18.3639 9.63589L11.9999 15.9999L5.63599 9.63589L7.0502 8.22168L11.9999 13.1714Z'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.38rem center;
   color: var(--oc-elevated-fg, var(--oc-fg, inherit));
@@ -121,7 +130,7 @@ body {
 }
 .ab-select:hover:not(:disabled) {
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='%2394a3b8'%3E%3Cpath d='M11.9999 13.1714L16.9497 8.22168L18.3639 9.63589L11.9999 15.9999L5.63599 9.63589L7.0502 8.22168L11.9999 13.1714Z'/%3E%3C/svg%3E"),
     linear-gradient(var(--oc-hover, rgba(128, 128, 128, 0.1)), var(--oc-hover, rgba(128, 128, 128, 0.1)));
 }
 .ab-select:disabled {
@@ -217,9 +226,13 @@ body {
   display: flex;
   align-items: center;
   gap: 0.2rem;
-  flex: 1 1 8rem;
+  flex: 1 1 0%;
   min-inline-size: 0;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+.ab-tabs::-webkit-scrollbar {
+  display: none;
 }
 .ab-tab-item {
   display: inline-flex;
@@ -304,7 +317,7 @@ body {
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  flex: 1 1 13rem;
+  flex: 1 1 8rem;
   min-inline-size: 0;
   block-size: var(--target-size);
   overflow: hidden;
@@ -663,6 +676,11 @@ body {
   inset-block-start: 0;
   inset-inline-start: 0;
 }
+@container dock (inline-size < 48rem) {
+  .ab-row-nav .ab-btn-text-optional {
+    display: none;
+  }
+}
 @container dock (inline-size < 42rem) {
   .ab-row-top .ab-sep {
     display: none;
@@ -689,10 +707,7 @@ body {
     display: none;
   }
 }
-@container dock (inline-size < 34rem) {
-  .ab-btn-text-narrow-hide {
-    display: none;
-  }
+@container dock (inline-size < 38rem) {
   .ab-omnibox {
     flex: 1 0 100%;
     order: -1;
@@ -710,6 +725,11 @@ body {
   }
   .ab-drawer-list {
     max-block-size: 8rem;
+  }
+}
+@container dock (inline-size < 34rem) {
+  .ab-btn-text-narrow-hide {
+    display: none;
   }
 }
 `;
@@ -777,7 +797,43 @@ let pendingNavUrl: string | null = null;
 let urlEditing = false;
 let lastSentScale = 0;
 let lastReportedHeight = 0;
+let heightSyncRaf: number | null = null;
+let hostClampTimer: number | null = null;
+let lastSessionsSig = "";
+let lastTabsSig = "";
+let lastDashSig = "";
+let lastErrIconKind: "error" | "warning" | null = null;
 let mounted = false;
+
+function updateHostClampedState(): void {
+  const contentH = Math.ceil(root.getBoundingClientRect().height);
+  if (window.innerHeight > 0 && contentH > window.innerHeight + 2) {
+    document.documentElement.dataset.hostClamped = "true";
+  } else {
+    delete document.documentElement.dataset.hostClamped;
+  }
+}
+
+function scheduleDockHeightSync(): void {
+  if (!mounted || heightSyncRaf !== null) return;
+  heightSyncRaf = window.requestAnimationFrame(() => {
+    heightSyncRaf = null;
+    (window as Window & { requestResize?: () => void }).requestResize?.();
+    const rawH = Math.ceil(root.getBoundingClientRect().height);
+    // Add 2px headroom: OpenChamber's dock wrapper (`border-b`) includes a 1px border inside `height`
+    // plus 1px subpixel margin so the iframe viewport never triggers a 1px vertical scrollbar.
+    const measured = Math.max(48, Math.min(440, rawH + 2));
+    if (measured !== lastReportedHeight) {
+      lastReportedHeight = measured;
+      void host.setHeight(measured).catch(() => {});
+    }
+    if (hostClampTimer !== null) window.clearTimeout(hostClampTimer);
+    hostClampTimer = window.setTimeout(() => {
+      hostClampTimer = null;
+      updateHostClampedState();
+    }, 260);
+  });
+}
 
 async function callApi<T>(
   method: "GET" | "POST",
@@ -1460,16 +1516,13 @@ function buildDomOnce(): void {
   });
 
   const ro = new ResizeObserver(() => {
-    const measured = Math.max(
-      48,
-      Math.min(440, Math.ceil(root.getBoundingClientRect().height)),
-    );
-    if (Math.abs(measured - lastReportedHeight) >= 2) {
-      lastReportedHeight = measured;
-      void host.setHeight(measured).catch(() => {});
-    }
+    scheduleDockHeightSync();
   });
   ro.observe(root);
+  window.addEventListener("resize", () => {
+    updateHostClampedState();
+  });
+  scheduleDockHeightSync();
 }
 
 function commonPrefixLen(a: string, b: string): number {
@@ -1606,27 +1659,36 @@ function render(): void {
   const active = getActiveSummary();
   const hasSession = Boolean(active);
 
-  sessionSelectEl.innerHTML = "";
-  if (state.sessions.length === 0) {
-    const emptyOpt = document.createElement("option");
-    emptyOpt.value = "";
-    emptyOpt.textContent = "No session";
-    sessionSelectEl.appendChild(emptyOpt);
-    sessionSelectEl.disabled = true;
-    sessionSelectEl.title = "No active agent-browser session";
-  } else {
-    sessionSelectEl.disabled = false;
-    for (const s of state.sessions) {
-      const opt = document.createElement("option");
-      opt.value = s.session;
-      const originLabel = s.session.startsWith("oc-") ? "chat" : "panel";
-      opt.textContent = `${s.session} · ${originLabel} (${s.engine})`;
-      opt.selected = s.session === active?.session;
-      sessionSelectEl.appendChild(opt);
+  const sessionsSig =
+    state.sessions.length === 0
+      ? "empty"
+      : `${active?.session ?? ""}|${state.sessions
+          .map((s) => `${s.session}:${s.engine}`)
+          .join(",")}`;
+  if (sessionsSig !== lastSessionsSig) {
+    lastSessionsSig = sessionsSig;
+    sessionSelectEl.innerHTML = "";
+    if (state.sessions.length === 0) {
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "No session";
+      sessionSelectEl.appendChild(emptyOpt);
+      sessionSelectEl.disabled = true;
+      sessionSelectEl.title = "No active agent-browser session";
+    } else {
+      sessionSelectEl.disabled = false;
+      for (const s of state.sessions) {
+        const opt = document.createElement("option");
+        opt.value = s.session;
+        const originLabel = s.session.startsWith("oc-") ? "chat" : "panel";
+        opt.textContent = `${s.session} · ${originLabel} (${s.engine})`;
+        opt.selected = s.session === active?.session;
+        sessionSelectEl.appendChild(opt);
+      }
+      sessionSelectEl.title = active
+        ? `${active.session} (${active.session.startsWith("oc-") ? "openchamber_web chat session" : "panel/CLI session"})`
+        : "Active agent-browser session";
     }
-    sessionSelectEl.title = active
-      ? `${active.session} (${active.session.startsWith("oc-") ? "openchamber_web chat session" : "panel/CLI session"})`
-      : "Active agent-browser session";
   }
 
   pinSessionBtn.disabled = !hasSession;
@@ -1662,90 +1724,104 @@ function render(): void {
     newErrEl.hidden = true;
   }
 
-  tabsContainer.innerHTML = "";
   tabsContainer.hidden = !hasSession;
-  if (active) {
-    const tabs =
-      active.tabs.length > 0
-        ? active.tabs
-        : [
-            {
-              tabId: "t1",
-              title: active.title || "Tab 1",
-              url: active.url,
-              type: "page",
-              active: true,
-            },
-          ];
-    for (const tab of tabs) {
-      const itemWrap = document.createElement("div");
-      itemWrap.className = "ab-tab-item";
-      itemWrap.dataset.active = tab.active ? "true" : "false";
+  const resolvedTabs = active
+    ? active.tabs.length > 0
+      ? active.tabs
+      : [
+          {
+            tabId: "t1",
+            title: active.title || "Tab 1",
+            url: active.url,
+            type: "page",
+            active: true,
+          },
+        ]
+    : [];
+  const tabsSig = active
+    ? `${active.session}|${resolvedTabs
+        .map((t) => `${t.tabId}:${t.active ? "1" : "0"}:${t.title || t.url}`)
+        .join("|")}`
+    : "none";
+  if (tabsSig !== lastTabsSig) {
+    lastTabsSig = tabsSig;
+    tabsContainer.innerHTML = "";
+    if (active) {
+      for (const tab of resolvedTabs) {
+        const itemWrap = document.createElement("div");
+        itemWrap.className = "ab-tab-item";
+        itemWrap.dataset.active = tab.active ? "true" : "false";
 
-      const tabBtn = document.createElement("button");
-      tabBtn.type = "button";
-      tabBtn.className = "ab-tab";
-      tabBtn.setAttribute("role", "tab");
-      tabBtn.setAttribute("aria-selected", tab.active ? "true" : "false");
-      tabBtn.dataset.active = tab.active ? "true" : "false";
-      tabBtn.title = `${tab.title || tab.url || tab.tabId}`;
-      tabBtn.addEventListener("click", () => {
-        if (!tab.active) {
-          void runNav("tab_switch", { tabId: tab.tabId });
-        }
-      });
-
-      const labelSpan = document.createElement("span");
-      labelSpan.className = "ab-tab-label";
-      labelSpan.textContent = tab.title || tab.url || tab.tabId;
-      tabBtn.appendChild(labelSpan);
-      itemWrap.appendChild(tabBtn);
-
-      if (tabs.length > 1) {
-        const closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "ab-tab-close";
-        closeBtn.setAttribute("aria-label", `Close ${tab.title || tab.tabId}`);
-        closeBtn.title = `Close ${tab.title || tab.tabId}`;
-        closeBtn.appendChild(createIcon("close", 11));
-        closeBtn.addEventListener("click", () => {
-          void runNav("tab_close", { tabId: tab.tabId });
+        const tabBtn = document.createElement("button");
+        tabBtn.type = "button";
+        tabBtn.className = "ab-tab";
+        tabBtn.setAttribute("role", "tab");
+        tabBtn.setAttribute("aria-selected", tab.active ? "true" : "false");
+        tabBtn.dataset.active = tab.active ? "true" : "false";
+        tabBtn.title = `${tab.title || tab.url || tab.tabId}`;
+        tabBtn.addEventListener("click", () => {
+          if (!tab.active) {
+            void runNav("tab_switch", { tabId: tab.tabId });
+          }
         });
-        itemWrap.appendChild(closeBtn);
-      }
-      tabsContainer.appendChild(itemWrap);
-    }
 
-    const addTabBtn = document.createElement("button");
-    addTabBtn.type = "button";
-    addTabBtn.className = "ab-btn ab-btn-ghost ab-icon-btn";
-    addTabBtn.setAttribute("aria-label", "New tab");
-    addTabBtn.title = "Open new tab";
-    addTabBtn.appendChild(createIcon("plus", 14));
-    addTabBtn.addEventListener(
-      "click",
-      () => void runNav("tab_new", { url: "about:blank" }),
-    );
-    tabsContainer.appendChild(addTabBtn);
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "ab-tab-label";
+        labelSpan.textContent = tab.title || tab.url || tab.tabId;
+        tabBtn.appendChild(labelSpan);
+        itemWrap.appendChild(tabBtn);
+
+        if (resolvedTabs.length > 1) {
+          const closeBtn = document.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "ab-tab-close";
+          closeBtn.setAttribute("aria-label", `Close ${tab.title || tab.tabId}`);
+          closeBtn.title = `Close ${tab.title || tab.tabId}`;
+          closeBtn.appendChild(createIcon("close", 11));
+          closeBtn.addEventListener("click", () => {
+            void runNav("tab_close", { tabId: tab.tabId });
+          });
+          itemWrap.appendChild(closeBtn);
+        }
+        tabsContainer.appendChild(itemWrap);
+      }
+
+      const addTabBtn = document.createElement("button");
+      addTabBtn.type = "button";
+      addTabBtn.className = "ab-btn ab-btn-ghost ab-icon-btn";
+      addTabBtn.setAttribute("aria-label", "New tab");
+      addTabBtn.title = "Open new tab";
+      addTabBtn.appendChild(createIcon("plus", 14));
+      addTabBtn.addEventListener(
+        "click",
+        () => void runNav("tab_new", { url: "about:blank" }),
+      );
+      tabsContainer.appendChild(addTabBtn);
+    }
   }
 
   dashBtn.hidden = isPhone;
-  dashBtn.replaceChildren();
-  if (state.dashboardRunning) {
-    const dot = document.createElement("span");
-    dot.className = "ab-live-dot";
-    dot.setAttribute("aria-hidden", "true");
-    const txt = document.createElement("span");
-    txt.textContent = ":4848";
-    dashBtn.append(dot, txt);
-    dashBtn.title = "Standalone agent-browser dashboard is running on :4848";
-  } else {
-    const txt = document.createElement("span");
-    txt.textContent = ":4848";
-    dashBtn.append(txt, createIcon("externalLink", 12));
-    dashBtn.title = "Start and open standalone agent-browser dashboard (:4848)";
+  const dashSig = `${state.dashboardRunning ? "live" : "idle"}`;
+  if (dashSig !== lastDashSig) {
+    lastDashSig = dashSig;
+    dashBtn.replaceChildren();
+    if (state.dashboardRunning) {
+      const dot = document.createElement("span");
+      dot.className = "ab-live-dot";
+      dot.setAttribute("aria-hidden", "true");
+      const txt = document.createElement("span");
+      txt.textContent = ":4848";
+      dashBtn.append(dot, createIcon("dashboard", 12), txt);
+      dashBtn.title = "Standalone agent-browser dashboard is running on :4848";
+    } else {
+      const txt = document.createElement("span");
+      txt.textContent = ":4848";
+      dashBtn.append(createIcon("dashboard", 12), txt);
+      dashBtn.title =
+        "Start and open standalone agent-browser dashboard (:4848)";
+    }
+    dashBtn.dataset.tone = state.dashboardRunning ? "active" : "";
   }
-  dashBtn.dataset.tone = state.dashboardRunning ? "active" : "";
 
   backBtn.disabled = !hasSession || navigating;
   fwdBtn.disabled = !hasSession || navigating;
@@ -1771,9 +1847,11 @@ function render(): void {
   const errCount = active?.errorCount ?? 0;
   const warnCount = active?.warningCount ?? 0;
   const problemCount = errCount + warnCount;
-  errorsIconSlot.replaceChildren(
-    createIcon(errCount > 0 ? "error" : "warning", 12),
-  );
+  const nextErrIconKind = errCount > 0 ? "error" : "warning";
+  if (nextErrIconKind !== lastErrIconKind) {
+    lastErrIconKind = nextErrIconKind;
+    errorsIconSlot.replaceChildren(createIcon(nextErrIconKind, 12));
+  }
   errorsCountEl.textContent = String(problemCount);
   errorsPill.dataset.tone =
     errCount > 0 ? "error" : warnCount > 0 ? "warn" : "";
@@ -2036,6 +2114,7 @@ function render(): void {
     head.append(titleWrap, controlsWrap);
     drawerEl.append(head, listEl);
   }
+  scheduleDockHeightSync();
 }
 
 host.onReady((ctx) => {

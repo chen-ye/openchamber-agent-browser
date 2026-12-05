@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  GUEST_SCROLLBAR_CSS,
   OPENCHAMBER_SDK_API_VERSION,
   OPENCHAMBER_SDK_CHANNEL,
 } from "@openchamber/sdk";
@@ -260,6 +261,16 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
                 ? "image/svg+xml"
                 : "application/octet-stream";
         res.writeHead(200, { "Content-Type": mime });
+        if (ext === ".html") {
+          const rawHtml = fs.readFileSync(full, "utf8");
+          res.end(
+            rawHtml.replace(
+              "</head>",
+              `<style>${GUEST_SCROLLBAR_CSS}</style></head>`,
+            ),
+          );
+          return;
+        }
         res.end(fs.readFileSync(full));
       })();
     });
@@ -414,6 +425,68 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       path: path.join(SCREENSHOT_DIR, "ab-dock-light.png"),
       fullPage: false,
     });
+
+    // Verify no document vertical scrollbar, no scrollbar gutter squeeze, and clean layout across 960/640/520/360px
+    // even inside OpenChamber's border-box 1px bottom-bordered dock wrapper.
+    await page.goto(`${harnessUrl}/__host/dock`);
+    for (const width of [960, 640, 520, 360]) {
+      await page.setViewportSize({ width, height: 740 });
+      await expect
+        .poll(async () => {
+          const frameBox = await page.locator("#guest-frame").boundingBox();
+          const metrics = await guestFrame.locator("#root").evaluate((rootEl) => {
+            const docEl = document.documentElement;
+            const rootRect = rootEl.getBoundingClientRect();
+            const row1 = rootEl.querySelector<HTMLElement>(".ab-row-top")!;
+            const sel = row1.querySelector<HTMLElement>(".ab-select")!.getBoundingClientRect();
+            const dash = row1.querySelector<HTMLElement>('button[aria-label*="4848"]')!;
+            const dashRect = dash.getBoundingClientRect();
+            const row2 = rootEl.querySelector<HTMLElement>(".ab-row-nav")!;
+            const backRect = row2.querySelector<HTMLElement>('button[aria-label="Back"]')!.getBoundingClientRect();
+            const selRect = row2.querySelector<HTMLElement>(".ab-select")!.getBoundingClientRect();
+            const rootH = Math.ceil(rootRect.height);
+            return {
+              clientW: docEl.clientWidth,
+              rootW: rootEl.scrollWidth,
+              rootClientW: rootEl.clientWidth,
+              settledFit:
+                docEl.clientHeight >= rootH &&
+                docEl.scrollHeight <= docEl.clientHeight,
+              dashTopAligned: Math.abs(sel.top - dashRect.top) < 6,
+              dashIconPaths: dash.querySelectorAll("svg path").length,
+              row2SingleLine: Math.abs(backRect.top - selRect.top) < 6,
+            };
+          });
+          if (!frameBox) return null;
+          return {
+            ...metrics,
+            frameW: Math.round(frameBox.width),
+          };
+        })
+        .toMatchObject({
+          clientW: width,
+          rootW: width,
+          rootClientW: width,
+          settledFit: true,
+          dashTopAligned: true,
+          dashIconPaths: 1,
+          row2SingleLine: true,
+        });
+
+      if (width === 640 || width === 520) {
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, `ab-dock-${width}.png`),
+          fullPage: false,
+        });
+      }
+    }
+
+    // Verify responsive-embedded-sizing opt-in meta tag is present for Chrome 154+ frame-sizing hosts.
+    const metaContent = await guestFrame
+      .locator('meta[name="responsive-embedded-sizing"]')
+      .getAttribute("content");
+    expect(metaContent).toBe("allow-origins=*");
+
     expect(errors).toEqual([]);
   });
 
@@ -903,6 +976,16 @@ test.describe("Agent Browser OpenChamber guest surfaces (real Chromium + real da
       // Open Activity drawer and verify .ab-row-attach buttons are >= 32px tall.
       await guestFrame.getByLabel("Toggle live command activity feed").click();
       await expect(guestFrame.locator(".ab-drawer")).toBeVisible();
+      await expect
+        .poll(() =>
+          guestFrame.locator("#root").evaluate((rootEl) => {
+            const docEl = document.documentElement;
+            return (
+              docEl.clientHeight >= Math.ceil(rootEl.getBoundingClientRect().height)
+            );
+          }),
+        )
+        .toBe(true);
       const attachHeights = await guestFrame
         .locator(".ab-row-attach")
         .evaluateAll((els) =>
@@ -1317,11 +1400,19 @@ function buildHostHarnessHtml(
         display: flex;
         flex-direction: column;
       }
-      #guest-frame {
+      #dock-wrap {
         width: 100%;
-        border: 0;
+        box-sizing: border-box;
         height: ${showSurfaceCanvas ? "76px" : "100%"};
         flex: ${showSurfaceCanvas ? "0 0 auto" : "1 1 auto"};
+        overflow: hidden;
+        ${showSurfaceCanvas ? `border-bottom: 1px solid ${barBorder}; transition: height 200ms cubic-bezier(0.22, 1, 0.36, 1);` : ""}
+      }
+      #guest-frame {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
       }
       #surface-wrap {
         flex: 1 1 auto;
@@ -1349,7 +1440,9 @@ function buildHostHarnessHtml(
     </style>
   </head>
   <body>
-    <iframe id="guest-frame" sandbox="allow-scripts" src="${entryPath}"></iframe>
+    <div id="dock-wrap">
+      <iframe id="guest-frame" sandbox="allow-scripts" src="${entryPath}"></iframe>
+    </div>
     <div id="surface-wrap">
       <div id="handoff-bar">
         <span>Shared Surface — Click or type to take control</span>
@@ -1361,6 +1454,7 @@ function buildHostHarnessHtml(
       window.__attachedItems = [];
       window.__clipboardWrites = [];
       window.__toasts = [];
+      const dockWrap = document.getElementById('dock-wrap');
       const iframe = document.getElementById('guest-frame');
       const CHANNEL = ${JSON.stringify(OPENCHAMBER_SDK_CHANNEL)};
       const VERSION = ${JSON.stringify(OPENCHAMBER_SDK_API_VERSION)};
@@ -1394,7 +1488,7 @@ function buildHostHarnessHtml(
 
         if (msg.type === 'resize') {
           if (${showSurfaceCanvas ? "true" : "false"} && msg.payload && typeof msg.payload.height === 'number') {
-            iframe.style.height = msg.payload.height + 'px';
+            dockWrap.style.height = msg.payload.height + 'px';
           }
           if (msg.id) {
             iframe.contentWindow.postMessage({ channel: CHANNEL, v: VERSION, type: 'result', id: msg.id, ok: true, payload: {} }, '*');
